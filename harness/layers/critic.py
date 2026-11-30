@@ -79,16 +79,44 @@ class Critic(Middleware):
     name = "critic"
 
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
+        claims = report.get("claims")
+        if not isinstance(claims, list):
+            return report
+
+        observed = ctx.observed_text
+        kept = []
+        split_claim = False
+        for claim in claims:
+            if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
+                continue
+            text = claim["text"]
+            if text and text in observed:
+                kept.append(claim)
+                continue
+            parts = [part.strip() for part in text.split(" và ", 1)]
+            if len(parts) != 2 or not all(parts):
+                continue
+            candidates = [
+                [doc for doc in ctx.corpus.docs if doc.body in observed
+                 and any(part in line for line in doc.body.splitlines())]
+                for part in parts
+            ]
+            sources = next(((left, right) for left in candidates[0]
+                            for right in candidates[1]
+                            if left.doc_id != right.doc_id), None)
+            if sources is not None:
+                kept.extend({"text": part, "doc_id": source.doc_id}
+                            for part, source in zip(parts, sources))
+                split_claim = True
+
+        report["claims"] = kept
+        if split_claim:
+            report["abstain"] = True
+        if not kept:
+            report["abstain"] = True
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ đáng tin cậy để trả lời."
+        else:
+            report["citations"] = sorted({claim["doc_id"] for claim in kept
+                                          if isinstance(claim.get("doc_id"), str)})
         return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
